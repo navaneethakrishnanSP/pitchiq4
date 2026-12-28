@@ -79,7 +79,8 @@ test("a failed analysis shows the error and can be retried without re-presenting
 
   await request.post("http://127.0.0.1:4801/__fail");
   await page.getByRole("button", { name: /Analyse/ }).click();
-  await expect(page.getByRole("alert")).toContainText("AI service error");
+  await expect(page.getByRole("alert")).toContainText("overloaded");
+  await request.post("http://127.0.0.1:4801/__recover");
   await page.getByRole("button", { name: "Retry analysis" }).click();
   await expect(page).toHaveURL(/\/report$/);
 });
