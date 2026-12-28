@@ -1,23 +1,22 @@
 {
   "name": "pitchiq-backend",
-  "version": "4.0.0",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PitchIQ API: parses .pptx decks and asks Gemini for presentation coaching.",
+  "license": "MIT",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node --test --test-reporter=spec \"test/*.test.js\""
   },
   "dependencies": {
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "express-rate-limit": "^7.3.1",
-    "helmet": "^7.1.0",
-    "jszip": "^3.10.1",
-    "multer": "^1.4.5-lts.1",
-    "node-fetch": "^3.3.2"
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jszip": "^3.10.2",
+    "multer": "^2.5.0"
   },
-  "devDependencies": {
-    "nodemon": "^3.1.4"
-  },
-  "engines": { "node": ">=18.0.0" }
+  "engines": { "node": ">=20.12" }
 }
