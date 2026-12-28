@@ -19,7 +19,7 @@ try {
 
 const app = createApp(config, createGeminiClient(config.gemini));
 const server = app.listen(config.port, () => {
-  log.info(`PitchIQ backend on port ${config.port} (model ${config.gemini.model})`);
+  log.info(`PitchIQ backend on port ${config.port} (models: ${config.gemini.models.join(", ")})`);
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {

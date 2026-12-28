@@ -1,3 +1,4 @@
+process.env.LOG_LEVEL = "silent";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadConfig } = require("../src/config");
@@ -7,7 +8,8 @@ const { normaliseReport, buildAnalysisPrompt } = require("../src/services/coach"
 test("config: missing key throws, defaults apply, bad ints rejected", () => {
   assert.throws(() => loadConfig({}), /GEMINI_API_KEY/);
   const c = loadConfig({ GEMINI_API_KEY: "k", ALLOWED_ORIGINS: "https://a.com/, https://b.com" });
-  assert.equal(c.gemini.model, "gemini-3.8-flash");
+  assert.deepEqual(c.gemini.models, ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(loadConfig({ GEMINI_API_KEY: "k", GEMINI_MODEL: "m", GEMINI_FALLBACK_MODELS: "" }).gemini.models, ["m"]);
   assert.deepEqual(c.allowedOrigins, ["https://a.com", "https://b.com"]);
   assert.throws(() => loadConfig({ GEMINI_API_KEY: "k", PORT: "abc" }), /PORT/);
 });
@@ -18,7 +20,7 @@ test("gemini client sends key in header, not URL, and asks for JSON", async () =
     seen = { url, init };
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "{\"a\":1}" }] } }] }), { status: 200 });
   };
-  const g = createGeminiClient({ apiKey: "SECRET", model: "m-1", baseUrl: "https://x/v1beta", fetchImpl });
+  const g = createGeminiClient({ apiKey: "SECRET", models: ["m-1"], baseUrl: "https://x/v1beta", fetchImpl });
   assert.equal(await g.generate("hi", { json: true }), "{\"a\":1}");
   assert.equal(seen.url, "https://x/v1beta/models/m-1:generateContent");
   assert.ok(!seen.url.includes("SECRET"));
@@ -28,13 +30,13 @@ test("gemini client sends key in header, not URL, and asks for JSON", async () =
 
 test("gemini client maps a 404 to an actionable model message", async () => {
   const fetchImpl = async () => new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 });
-  const g = createGeminiClient({ apiKey: "k", model: "gemini-2.0-flash", baseUrl: "https://x", fetchImpl });
+  const g = createGeminiClient({ apiKey: "k", models: ["gemini-2.0-flash"], baseUrl: "https://x", fetchImpl });
   await assert.rejects(g.generate("hi"), e => e.status === 502 && /GEMINI_MODEL/.test(e.message));
 });
 
 test("gemini client reports empty responses with the finish reason", async () => {
   const fetchImpl = async () => new Response(JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] }), { status: 200 });
-  const g = createGeminiClient({ apiKey: "k", model: "m", baseUrl: "https://x", fetchImpl });
+  const g = createGeminiClient({ apiKey: "k", models: ["m"], baseUrl: "https://x", fetchImpl });
   await assert.rejects(g.generate("hi"), /SAFETY/);
 });
 
@@ -65,4 +67,50 @@ test("analysis prompt includes notes and words-per-minute", () => {
   assert.match(p, /150 words per minute/);
   assert.match(p, /say the thing/);
   assert.match(p, /es-ES/);
+});
+
+// plan: model -> list of outcomes, one per call
+function scripted(plan) {
+  const calls = [];
+  const fetchImpl = async url => {
+    const model = /models\/([^:]+):/.exec(url)[1];
+    calls.push(model);
+    const step = plan[model].shift();
+    if (step === "slow") throw Object.assign(new Error("t"), { name: "TimeoutError" });
+    if (step !== 200) return new Response("{}", { status: step });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: model }] } }] }), { status: 200 });
+  };
+  const client = createGeminiClient({ apiKey: "k", models: Object.keys(plan), baseUrl: "https://x", retryDelayMs: 0, fetchImpl });
+  return { calls, client };
+}
+
+test("falls back when a model is slow, retired or busy", async () => {
+  const { calls, client } = scripted({ a: ["slow"], b: [404], c: [503], d: [200] });
+  assert.equal(await client.generate("hi"), "d");
+  assert.deepEqual(calls, ["a", "b", "c", "d"]);
+});
+
+test("busy models get one more try, slow ones do not", async () => {
+  const { calls, client } = scripted({ a: ["slow"], b: [503, 200] });
+  assert.equal(await client.generate("hi"), "b");
+  assert.deepEqual(calls, ["a", "b", "b"]);
+});
+
+test("a bad request or key fails at once instead of trying other models", async () => {
+  const { calls, client } = scripted({ a: [400], b: [200] });
+  await assert.rejects(client.generate("hi"), /AI service error/);
+  assert.deepEqual(calls, ["a"]);
+});
+
+test("a model that timed out is tried last on the next request", async () => {
+  const { calls, client } = scripted({ a: ["slow"], b: [200, 200] });
+  await client.generate("hi");
+  await client.generate("hi");
+  assert.deepEqual(calls, ["a", "b", "b"]);
+});
+
+test("an answer cut off by the token limit is an error, not a result", async () => {
+  const body = { candidates: [{ content: { parts: [{ text: "You only spent" }] }, finishReason: "MAX_TOKENS" }] };
+  const g = createGeminiClient({ apiKey: "k", models: ["m"], baseUrl: "https://x", fetchImpl: async () => new Response(JSON.stringify(body)) });
+  await assert.rejects(g.generate("hi"), /cut off/);
 });

@@ -137,12 +137,12 @@ Keep it to 3-5 sentences unless they ask for more.`;
 }
 
 async function analyse(gemini, session) {
-  const raw = await gemini.generate(buildAnalysisPrompt(session), { json: true, maxTokens: 16384 });
+  const raw = await gemini.generate(buildAnalysisPrompt(session), { json: true, maxTokens: 32768 });
   return normaliseReport(parseModelJSON(raw), session);
 }
 
 async function chat(gemini, report, history, message) {
-  return gemini.generate(buildChatPrompt(report, history, message), { maxTokens: 1024 });
+  return gemini.generate(buildChatPrompt(report, history, message), { maxTokens: 8192 } /* includes the model's thinking */);
 }
 
 module.exports = { analyse, chat, buildAnalysisPrompt, buildChatPrompt, normaliseReport, fmt, RATINGS };

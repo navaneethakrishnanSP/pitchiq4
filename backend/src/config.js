@@ -2,6 +2,8 @@
 // Every knob a self-hoster might want to change lives here.
 
 const DEFAULT_MODEL = "gemini-3.8-flash";
+// Tried in order when the main model is slow, overloaded, over quota or retired.
+const DEFAULT_FALLBACKS = "gemini-3.6-flash,gemini-3.5-flash-lite";
 const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 function int(name, fallback, env) {
@@ -27,13 +29,14 @@ function loadConfig(env = process.env) {
     throw new Error("GEMINI_API_KEY is not set. Copy backend/.env.example to backend/.env and add your key.");
   }
 
+  const model = (env.GEMINI_MODEL || DEFAULT_MODEL).trim();
   return {
     port:            int("PORT", 4000, env),
     gemini: {
       apiKey,
-      model:         (env.GEMINI_MODEL || DEFAULT_MODEL).trim(),
+      models:        [...new Set([model, ...list(env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACKS)])],
       baseUrl:       (env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE).trim().replace(/\/+$/, ""),
-      timeoutMs:     int("GEMINI_TIMEOUT_MS", 90_000, env),
+      timeoutMs:     int("GEMINI_TIMEOUT_MS", 60_000, env),
     },
     allowedOrigins:  list(env.ALLOWED_ORIGINS),
     trustProxy:      int("TRUST_PROXY", 1, env),
