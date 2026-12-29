@@ -57,6 +57,7 @@ Backend settings are environment variables. All are optional except the key.
 | `GEMINI_FALLBACK_MODELS` | `gemini-3.6-flash,gemini-3.5-flash-lite` | Tried in order when a model is slow, busy or retired; set empty for none |
 | `GEMINI_BASE_URL` | Google's API | Point at a proxy or a mock |
 | `GEMINI_TIMEOUT_MS` | `60000` | Time allowed per model |
+| `GEMINI_HEDGE_MS` | `25000` | Start the next model as well after this long without an answer; the first answer wins. Both requests may be billed |
 | `ALLOWED_ORIGINS` | none | Comma-separated origins allowed to call the API cross-origin |
 | `STATIC_DIR` | none | Folder of the built frontend to serve (set in the Docker image) |
 | `PORT` | `4000` | Listen port |

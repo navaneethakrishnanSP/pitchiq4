@@ -37,6 +37,7 @@ function loadConfig(env = process.env) {
       models:        [...new Set([model, ...list(env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACKS)])],
       baseUrl:       (env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE).trim().replace(/\/+$/, ""),
       timeoutMs:     int("GEMINI_TIMEOUT_MS", 60_000, env),
+      hedgeMs:       int("GEMINI_HEDGE_MS", 25_000, env),
     },
     allowedOrigins:  list(env.ALLOWED_ORIGINS),
     trustProxy:      int("TRUST_PROXY", 1, env),

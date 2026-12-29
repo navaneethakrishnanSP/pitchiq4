@@ -114,3 +114,31 @@ test("an answer cut off by the token limit is an error, not a result", async () 
   const g = createGeminiClient({ apiKey: "k", models: ["m"], baseUrl: "https://x", fetchImpl: async () => new Response(JSON.stringify(body)) });
   await assert.rejects(g.generate("hi"), /cut off/);
 });
+
+test("a silent model is overtaken, cancelled and then avoided", async () => {
+  const calls = [];
+  let cancelled = false;
+  const fetchImpl = (url, { signal }) => {
+    const model = /models\/([^:]+):/.exec(url)[1];
+    calls.push(model);
+    if (model === "silent") {
+      return new Promise((_, reject) => signal.addEventListener("abort", () => { cancelled = true; reject(signal.reason); }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] })));
+  };
+  const client = createGeminiClient({ apiKey: "k", models: ["silent", "quick"], baseUrl: "https://x", hedgeMs: 20, fetchImpl });
+  assert.equal(await client.generate("hi"), "ok");
+  assert.equal(cancelled, true);
+  await client.generate("hi");
+  assert.deepEqual(calls, ["silent", "quick", "quick"]);
+});
+
+test("the first model still wins if it answers after the backup started", async () => {
+  const answer = (text, ms, signal) => new Promise((resolve, reject) => {
+    setTimeout(() => resolve(new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }))), ms);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  });
+  const fetchImpl = (url, { signal }) => (url.includes("/a:") ? answer("a", 60, signal) : answer("b", 2000, signal));
+  const client = createGeminiClient({ apiKey: "k", models: ["a", "b"], baseUrl: "https://x", hedgeMs: 20, fetchImpl });
+  assert.equal(await client.generate("hi"), "a");
+});
