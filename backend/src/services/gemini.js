@@ -15,13 +15,14 @@ class UpstreamError extends Error {
 
 const COOLDOWN_MS = 5 * 60_000;
 
-function createGeminiClient({ apiKey, models, baseUrl, timeoutMs = 60_000, retryDelayMs = 2000, fetchImpl = fetch }) {
+function createGeminiClient({ apiKey, models, baseUrl, timeoutMs = 60_000, hedgeMs = 25_000, retryDelayMs = 2000, fetchImpl = fetch }) {
   // Models that recently timed out or are gone go to the back of the queue for a while,
   // so one slow model does not delay every request.
   const avoidUntil = new Map();
+  const avoid = model => avoidUntil.set(model, Date.now() + COOLDOWN_MS);
   const avoided = model => (avoidUntil.get(model) || 0) > Date.now();
 
-  async function call(model, prompt, { maxTokens = 8192, json = false, temperature = 0.7 } = {}) {
+  async function call(model, prompt, { maxTokens = 8192, json = false, temperature = 0.7 } = {}, cancel) {
     const generationConfig = { temperature, maxOutputTokens: maxTokens };
     if (json) generationConfig.responseMimeType = "application/json";
 
@@ -31,7 +32,7 @@ function createGeminiClient({ apiKey, models, baseUrl, timeoutMs = 60_000, retry
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)]),
       });
       data = await res.json().catch(e => {
         if (e.name === "TimeoutError" || e.name === "AbortError") throw e;
@@ -66,27 +67,65 @@ function createGeminiClient({ apiKey, models, baseUrl, timeoutMs = 60_000, retry
     return text;
   }
 
-  // Try each model in order, then give the ones that failed fast a second chance.
-  async function generate(prompt, opts) {
-    let lastError;
-    let queue = [...models.filter(m => !avoided(m)), ...models.filter(avoided)];
-    for (let round = 0; round < 2 && queue.length; round++) {
-      if (round) await new Promise(r => setTimeout(r, retryDelayMs));
+  // Runs one pass over `queue`. The next model starts when the current one fails, or when it
+  // has been silent for hedgeMs; slow models keep running and the first answer wins.
+  function race(queue, prompt, opts) {
+    return new Promise((resolve, reject) => {
+      const running = new Map(); // model -> { controller, order }
       const again = [];
-      for (const model of queue) {
-        try {
-          return await call(model, prompt, opts);
-        } catch (e) {
-          if (!(e instanceof UpstreamError) || e.kind === "other") throw e;
-          log.warn(`model ${model} failed (${e.kind}): ${e.message}`);
-          if (e.kind === "busy") again.push(model);
-          else avoidUntil.set(model, Date.now() + COOLDOWN_MS);
-          lastError = e;
+      let next = 0, timer, lastError, settled = false;
+
+      const settle = (fn, value) => {
+        settled = true;
+        clearTimeout(timer);
+        for (const { controller } of running.values()) controller.abort();
+        fn(value);
+      };
+
+      const launch = () => {
+        clearTimeout(timer);
+        if (next >= queue.length) {
+          if (!running.size) settle(resolve, { again, lastError });
+          return;
         }
-      }
-      queue = again;
+        const model = queue[next];
+        const order = next++;
+        const controller = new AbortController();
+        running.set(model, { controller, order });
+        timer = setTimeout(launch, hedgeMs);
+
+        call(model, prompt, opts, controller.signal).then(
+          text => {
+            if (settled) return;
+            running.delete(model);
+            for (const [m, r] of running) if (r.order < order) avoid(m); // beaten despite a head start
+            settle(resolve, { text });
+          },
+          e => {
+            if (settled) return;
+            running.delete(model);
+            if (!(e instanceof UpstreamError) || e.kind === "other") return settle(reject, e);
+            log.warn(`model ${model} failed (${e.kind}): ${e.message}`);
+            if (e.kind === "busy") again.push(model);
+            else avoid(model);
+            lastError = e;
+            launch();
+          },
+        );
+      };
+      launch();
+    });
+  }
+
+  async function generate(prompt, opts) {
+    const queue = [...models.filter(m => !avoided(m)), ...models.filter(avoided)];
+    let result = await race(queue, prompt, opts);
+    if (result.text === undefined && result.again.length) {
+      await new Promise(r => setTimeout(r, retryDelayMs));
+      result = await race(result.again, prompt, opts); // temporary failures get a second chance
     }
-    throw lastError;
+    if (result.text === undefined) throw result.lastError;
+    return result.text;
   }
 
   return { generate, model: models[0] };
