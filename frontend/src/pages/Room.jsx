@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { useApp, FILLERS } from "../lib/context";
+import { useApp } from "../lib/context";
+import { createRecognizer } from "../lib/speech";
+import { countFillers, addCounts, highlightHTML, escapeHTML, countWords } from "../lib/fillers";
 import { analyseSession } from "../lib/api";
 import styles from "./Room.module.css";
 
@@ -19,9 +21,9 @@ function fmt(sec) {
 
 export default function Room() {
   const nav = useNavigate();
-  const { slides, presenterName, sessionSec, setReport } = useApp();
+  const { slides, presenterName, sessionSec, language, fillers, setReport } = useApp();
 
-  useEffect(() => { if (!slides.length) nav("/"); }, []);
+  useEffect(() => { if (!slides.length) nav("/"); }, [slides.length, nav]);
 
   const [phase, setPhase]   = useState("consent");
   const [curSlide, setCurSlide] = useState(0);
@@ -62,12 +64,11 @@ export default function Room() {
   const [interim,  setInterim]  = useState("");
   const recRef       = useRef(null);
   const liveTextRef  = useRef("");
-  const fillerRef    = useRef(Object.fromEntries(FILLERS.map(f => [f, 0])));
+  const fillerRef    = useRef(countFillers("", fillers));
   const wordRef      = useRef(0);
+  const payloadRef   = useRef(null);
 
-  const [fillerCounts, setFillerCounts] = useState(
-    () => Object.fromEntries(FILLERS.map(f => [f, 0]))
-  );
+  const [fillerCounts, setFillerCounts] = useState(() => countFillers("", fillers));
   const [wordCount, setWordCount] = useState(0);
 
   /* Camera */
@@ -124,44 +125,37 @@ export default function Room() {
   /* ══════════════════════════════════════════════════════
      SPEECH
   ══════════════════════════════════════════════════════ */
+  function onFinalSpeech(fin) {
+    const idx = curSlideRef.current;
+    transcriptsRef.current[idx] = `${transcriptsRef.current[idx]} ${fin}`.trim();
+    liveTextRef.current = `${liveTextRef.current} ${fin}`.trim();
+    setLiveText(liveTextRef.current);
+    wordRef.current += countWords(fin);
+    setWordCount(wordRef.current);
+    fillerRef.current = addCounts(fillerRef.current, countFillers(fin, fillers));
+    setFillerCounts(fillerRef.current);
+  }
+
   function startSpeech() {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { showToast("Use Chrome for speech recognition", "error"); return; }
+    if (!recRef.current) {
+      recRef.current = createRecognizer({
+        lang: language,
+        onFinal: onFinalSpeech,
+        onInterim: setInterim,
+        onActive: setMicOn,
+        onFatal: err => showToast(
+          err === "language-not-supported"
+            ? `Speech recognition does not support ${language} in this browser.`
+            : "Microphone access was blocked. Allow it in the address bar and reload.",
+          "error"),
+      });
+    }
+    if (!recRef.current) { showToast("This browser has no speech recognition. Use Chrome, Edge or Safari.", "error"); return; }
+    recRef.current.start();
+  }
 
-    const rec = new SR();
-    rec.continuous = true; rec.interimResults = true; rec.lang = "en-US";
-    recRef.current = rec;
-
-    rec.onstart = () => setMicOn(true);
-    rec.onerror = e => { if (e.error !== "no-speech") setMicOn(false); };
-    rec.onend   = () => { try { rec.start(); } catch (_) {} };
-
-    rec.onresult = e => {
-      let fin = "", int = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        e.results[i].isFinal ? (fin += t + " ") : (int += t);
-      }
-      setInterim(int);
-      if (fin) {
-        const idx = curSlideRef.current;
-        transcriptsRef.current[idx] =
-          (transcriptsRef.current[idx] + " " + fin).trim();
-        liveTextRef.current = (liveTextRef.current + " " + fin).trim();
-        setLiveText(liveTextRef.current);
-        wordRef.current += fin.trim().split(/\s+/).filter(Boolean).length;
-        setWordCount(wordRef.current);
-        const low = fin.toLowerCase();
-        const nf  = { ...fillerRef.current };
-        FILLERS.forEach(f => {
-          const m = low.match(new RegExp(`\\b${f.replace(/\s+/g, "\\s+")}\\b`, "gi"));
-          if (m) nf[f] = (nf[f] || 0) + m.length;
-        });
-        fillerRef.current = nf;
-        setFillerCounts({ ...nf });
-      }
-    };
-    rec.start();
+  function stopSpeech() {
+    recRef.current?.stop();
   }
 
   /* ══════════════════════════════════════════════════════
@@ -241,17 +235,15 @@ export default function Room() {
   /* ══════════════════════════════════════════════════════
      ANALYSE
   ══════════════════════════════════════════════════════ */
-  async function handleAnalyse() {
+  function handleAnalyse() {
     const last = curSlideRef.current;
     slideExitRef.current[last] = elapsedRef.current;
 
     clearInterval(timerRef.current);
     clearInterval(lockRef.current);
-    try { recRef.current?.stop(); } catch (_) {}
+    stopSpeech();
     streamRef.current?.getTracks().forEach(t => t.stop());
-
-    setPhase("analysing");
-    setAnalyseError("");
+    setCamOn(false);
 
     const slideDurations = slides.map((_, i) => {
       const en = slideEntryRef.current[i];
@@ -261,29 +253,40 @@ export default function Room() {
       return Math.max(0, ex - en);
     });
 
-    const suggestedPerSlide = Math.round(sessionSec / slides.length);
+    payloadRef.current = {
+      presenterName,
+      language,
+      sessionDurationSec: sessionSec,
+      totalElapsed:       elapsedRef.current,
+      totalWords:         wordRef.current,
+      fillerCounts:       fillerRef.current,
+      slides:             slides.map(s => ({ title: s.title, raw: s.raw, notes: s.notes })),
+      slideDurations,
+      suggestedPerSlide:  Math.round(sessionSec / slides.length),
+      finalTranscripts:   [...transcriptsRef.current],
+    };
+    submitAnalysis();
+  }
 
+  async function submitAnalysis() {
+    setPhase("analysing");
+    setAnalyseError("");
     try {
-      const report = await analyseSession({
-        
-        presenterName,
-        sessionDurationSec:  sessionSec,
-        totalElapsed:        elapsedRef.current,
-        totalWords:          wordRef.current,
-        fillerCounts:        fillerRef.current,
-        slides,
-        slideDurations,
-        suggestedPerSlide,
-        finalTranscripts:    transcriptsRef.current,
-      });
+      const report = await analyseSession(payloadRef.current);
       setReport(report);
       nav("/report");
     } catch (e) {
       setAnalyseError(e.message);
-      setPhase("presenting");
-      startTimer();
-      startSpeech();
     }
+  }
+
+  function resumePresenting() {
+    // Drop the exit stamp set when Analyse was clicked so the last slide keeps timing.
+    slideExitRef.current[curSlideRef.current] = -1;
+    setAnalyseError("");
+    setPhase("presenting");
+    startTimer();
+    startSpeech();
   }
 
   /* ══════════════════════════════════════════════════════
@@ -292,7 +295,7 @@ export default function Room() {
   function confirmExit() {
     clearInterval(timerRef.current);
     clearInterval(lockRef.current);
-    try { recRef.current?.stop(); } catch (_) {}
+    stopSpeech();
     streamRef.current?.getTracks().forEach(t => t.stop());
     nav("/");
   }
@@ -300,23 +303,11 @@ export default function Room() {
   useEffect(() => () => {
     clearInterval(timerRef.current);
     clearInterval(lockRef.current);
-    try { recRef.current?.stop(); } catch (_) {}
+    recRef.current?.stop();
     streamRef.current?.getTracks().forEach(t => t.stop());
   }, []);
 
   /* ── Derived ─────────────────────────────────────────── */
-  function highlight(text) {
-    if (!text) return "";
-    let r = text;
-    FILLERS.forEach(f => {
-      r = r.replace(
-        new RegExp(`\\b(${f.replace(/\s+/g, "\\s+")})\\b`, "gi"),
-        '<mark class="fmark">$1</mark>'
-      );
-    });
-    return r;
-  }
-
   function liveDur(i) {
     const en = slideEntryRef.current[i];
     const ex = slideExitRef.current[i];
@@ -366,18 +357,18 @@ export default function Room() {
   ══════════════════════════════════════════════════════ */
   if (phase === "analysing") return (
     <div className={styles.analysingPage}>
-      <div className={styles.analysingRing} />
       <h2 className={styles.analysingTitle}>Gemini is analysing your presentation…</h2>
       <p className={styles.analysingText}>
         {slides.length} slides · {wordRef.current} words · {fmt(elapsedRef.current)} total
       </p>
+      {!analyseError && <div className={styles.analysingRing} />}
       {analyseError && (
         <div className={styles.analyseErr}>
-          ❌ {analyseError}
-          <button className="btn btn-ghost btn-sm" style={{ marginTop: 12 }}
-            onClick={() => { setPhase("presenting"); startTimer(); startSpeech(); }}>
-            Try Again
-          </button>
+          <span role="alert">❌ {analyseError}</span>
+          <div style={{ display: "flex", gap: 8, marginTop: 12, justifyContent: "center" }}>
+            <button className="btn btn-cta btn-sm" onClick={submitAnalysis}>Retry analysis</button>
+            <button className="btn btn-ghost btn-sm" onClick={resumePresenting}>Back to presenting</button>
+          </div>
         </div>
       )}
     </div>
@@ -562,8 +553,8 @@ export default function Room() {
                 <div className={styles.txBox}
                   dangerouslySetInnerHTML={{
                     __html:
-                      highlight(liveText) +
-                      (interim ? `<span class="int"> ${interim}</span>` : "") ||
+                      highlightHTML(liveText, fillers) +
+                      (interim ? `<span class="int"> ${escapeHTML(interim)}</span>` : "") ||
                       '<span class="int">Listening — start speaking…</span>',
                   }} />
                 <p className={styles.txNote}>{wordCount} words · fillers highlighted red</p>
@@ -574,7 +565,7 @@ export default function Room() {
               <div>
                 <p className={styles.sideNote}>Real-time filler detection</p>
                 <div className={styles.fillerGrid}>
-                  {FILLERS.map(f => (
+                  {fillers.map(f => (
                     <div key={f} className={`${styles.fi} ${fillerCounts[f] > 0 ? styles.fiHit : ""}`}>
                       <span className={styles.fiW}>"{f}"</span>
                       <span className={`${styles.fiN} ${!fillerCounts[f] ? styles.fiZ : ""}`}>

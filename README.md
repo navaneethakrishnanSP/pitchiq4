@@ -1,98 +1,95 @@
-# PitchIQ v4 — AI Presentation Coach
+# PitchIQ
 
-## Why v4 is different
-- **Zero CORS issues** — Vercel proxies `/api/*` to Railway internally
-- **API key in Railway env only** — never in frontend, never in browser
-- **No VITE_API_URL needed** — Vercel handles routing automatically
+Rehearse a slide deck out loud and get AI coaching on every slide.
 
----
+Upload a `.pptx`, present it in the browser, and PitchIQ records what you said and how long you
+spent on each slide. Gemini then compares that with the slide text and your speaker notes and
+returns a scored report, slide by slide. You can ask the coach follow-up questions about it.
 
-## Deploy Steps
+![PitchIQ start page](docs/landing.png)
 
-### Step 1 — Deploy Backend on Railway
+## What it does
 
-1. Push this repo to GitHub
-2. Railway → New Project → Deploy from GitHub → select repo
-3. Set **Root Directory = `backend`**
-4. Go to **Variables** → Add:
-   ```
-   GEMINI_API_KEY = AIzaSy_your_key_here
-   ```
-5. Settings → Networking → **Generate Domain**
-6. Copy your Railway URL: `https://pitchiq4-production.up.railway.app`
-7. **Test it:** Open `https://pitchiq4-production.up.railway.app/health` in browser
-   - Should show: `{"status":"ok"}`
+- Reads slides in presentation order, skips hidden slides, and picks up speaker notes
+- Live transcript, word count and per-slide timing
+- Filler-word tracking with a list you can edit, in 15 speech languages
+- Report with an overall score, strengths, improvements, and feedback for each slide
+- Follow-up chat grounded in your report
 
-### Step 2 — Update vercel.json with your Railway URL
+## Run it
 
-Open `frontend/vercel.json` and replace the Railway URL:
-
-```json
-{
-  "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://YOUR-RAILWAY-URL.up.railway.app/api/:path*"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/index.html"
-    }
-  ]
-}
-```
-
-Commit and push this change.
-
-### Step 3 — Deploy Frontend on Vercel
-
-1. Vercel → New Project → Import repo
-2. Set **Root Directory = `frontend`**
-3. Framework: **Vite**
-4. **No environment variables needed** ✅
-5. Deploy!
-
-### Step 4 — Done!
-
-Open your Vercel URL in **Chrome** and start presenting.
-
----
-
-## Local Development
+You need Node 20.19+ and a [Gemini API key](https://aistudio.google.com/apikey).
 
 ```bash
-# Terminal 1 — Backend
-cd backend
-npm install
-# Create .env:  GEMINI_API_KEY=your_key_here
-npm run dev
+npm run setup
+cp backend/.env.example backend/.env      # then set GEMINI_API_KEY
 
-# Terminal 2 — Frontend
-cd frontend
-npm install
-npm run dev
-# Open http://localhost:5173
+npm --prefix backend run dev              # terminal 1, http://localhost:4000
+npm --prefix frontend run dev             # terminal 2, open http://localhost:5173
 ```
 
----
+### Docker
 
-## How the proxy works (no CORS explanation)
+One container serves both the app and the API:
 
-```
-Browser (Vercel) → POST /api/upload
-       ↓
-Vercel sees /api/* → rewrites to Railway URL
-       ↓
-Railway receives request (same-origin from browser's perspective)
-       ↓
-No CORS header needed — ever
+```bash
+docker build -t pitchiq .
+docker run -p 4000:4000 -e GEMINI_API_KEY=your_key pitchiq
+# open http://localhost:4000
 ```
 
----
+Browsers only allow microphone access on `localhost` or over HTTPS, so put a public deployment
+behind HTTPS.
 
-## Environment Variables
+### Frontend and backend on different hosts
 
-| Where | Variable | Value |
-|-------|----------|-------|
-| Railway | `GEMINI_API_KEY` | Your Gemini API key |
-| Vercel | *(none needed)* | — |
+1. Deploy `backend/` with `GEMINI_API_KEY`, and set `ALLOWED_ORIGINS` to the frontend's URL.
+2. Deploy `frontend/` (`vercel.json` is included) with `VITE_API_BASE` set to the backend's URL.
+
+## Configuration
+
+Backend settings are environment variables. All are optional except the key.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | required | Stays on the server and is never sent to the browser |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Any Gemini model that supports `generateContent` |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.6-flash,gemini-3.5-flash-lite` | Tried in order when a model is slow, busy or retired; set empty for none |
+| `GEMINI_BASE_URL` | Google's API | Point at a proxy or a mock |
+| `GEMINI_TIMEOUT_MS` | `60000` | Time allowed per model |
+| `ALLOWED_ORIGINS` | none | Comma-separated origins allowed to call the API cross-origin |
+| `STATIC_DIR` | none | Folder of the built frontend to serve (set in the Docker image) |
+| `PORT` | `4000` | Listen port |
+| `TRUST_PROXY` | `1` | Number of reverse proxies in front, used for per-IP rate limits |
+| `MAX_UPLOAD_MB` / `MAX_SLIDES` | `50` / `150` | Deck limits |
+| `CHAT_MAX_QUESTIONS` | `10` | Follow-up questions per report |
+| `RATE_ANALYSE_PER_HOUR` / `RATE_CHAT_PER_HOUR` | `30` / `200` | Per-IP limits |
+| `RATE_GLOBAL_PER_15M` | `300` | Per-IP limit across all requests |
+| `LOG_LEVEL` | `info` | `info`, `warn`, `error` or `silent` |
+
+## Privacy
+
+- Decks are parsed in memory. The server does not store decks, transcripts or reports.
+- Slide text, notes, transcripts and the presenter's name are sent to the Gemini API.
+- Speech recognition uses the browser's Web Speech API. In Chrome, audio is processed by Google.
+- The camera is a local preview only and is never recorded or uploaded.
+
+## Limitations
+
+- Speech recognition needs a browser with the Web Speech API, such as Chrome, Edge or Safari.
+- There are no user accounts. Rate limits are per IP and held in memory, so add authentication
+  before offering a public instance on your own API key.
+- Slide images are not analysed, only text and speaker notes.
+
+## Tests
+
+```bash
+npm ci && npm run setup
+npm test                                  # backend and frontend unit/API tests
+npx playwright install chromium
+npm run e2e                               # full browser flow against a mock Gemini server
+```
+
+## License
+
+[MIT](LICENSE)

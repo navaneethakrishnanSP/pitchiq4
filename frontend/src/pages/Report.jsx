@@ -1,10 +1,10 @@
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../lib/context";
-import { sendChat } from "../lib/api";
+import { sendChat, getServerConfig } from "../lib/api";
 import styles from "./Report.module.css";
 
-const MAX_Q = 10;
+const DEFAULT_MAX_Q = 10;
 
 function fmt(sec) {
   const s = Math.abs(Math.round(sec || 0));
@@ -26,9 +26,14 @@ export default function Report() {
   const [input,     setInput]     = useState("");
   const [loading,   setLoading]   = useState(false);
   const [chatErr,   setChatErr]   = useState("");
+  const [MAX_Q,     setMaxQ]      = useState(DEFAULT_MAX_Q);
   const bottomRef = useRef(null);
 
-  useEffect(() => { if (!report) nav("/"); else window.scrollTo(0, 0); }, []);
+  useEffect(() => {
+    getServerConfig().then(c => setMaxQ(c.chatQuestions)).catch(() => { /* keep default */ });
+  }, []);
+
+  useEffect(() => { if (!report) nav("/"); else window.scrollTo(0, 0); }, [report, nav]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [history]);
 
   if (!report) return null;
@@ -42,16 +47,18 @@ export default function Report() {
   async function send() {
     const msg = input.trim();
     if (!msg || loading || userQs >= MAX_Q) return;
-    const next = [...history, { role: "user", content: msg }];
-    setHistory(next);
+    const prior = history;
+    setHistory([...prior, { role: "user", content: msg }]);
     setInput("");
     setLoading(true);
     setChatErr("");
     try {
-      const reply = await sendChat({ report: r, history: next, message: msg });
+      const reply = await sendChat({ report: r, history: prior, message: msg });
       setHistory(h => [...h, { role: "coach", content: reply }]);
     } catch (e) {
       setChatErr(e.message);
+      setHistory(prior);
+      setInput(msg);
     } finally {
       setLoading(false);
     }

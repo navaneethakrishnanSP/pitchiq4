@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run setup
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t pitchiq .
+      - name: Smoke test the image
+        run: |
+          docker run -d --name app -p 4000:4000 -e GEMINI_API_KEY=ci pitchiq
+          for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 1; done
+          curl -fs localhost:4000/health
+          curl -fs localhost:4000/ | grep -q PitchIQ
